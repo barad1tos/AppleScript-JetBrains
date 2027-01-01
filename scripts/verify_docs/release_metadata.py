@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from .changelog import ChangelogEntry, parse_changelog_entries, parse_latest_changelog_entry
+from .changelog import (
+    ChangelogEntry,
+    parse_changelog_entries,
+    parse_latest_changelog_entry,
+)
 from .gradle_properties import load_gradle_properties
 from .normalization import html_bullets, markdown_bullets
 from .plugin_xml import load_plugin_xml_metadata
 from .report import Report
-
 
 CHANGELOG_FILE = "CHANGELOG.md"
 PLUGIN_XML_FILE = "plugin.xml"
@@ -86,11 +89,12 @@ def expected_marketplace_release_version(plugin_version: str) -> str:
 
 def expected_marketplace_release_date(plugin_version: str, changelog_entries: list[ChangelogEntry]) -> str | None:
     release_version = expected_marketplace_release_version(plugin_version)
-    matching_entries = [
+    if matching_entries := [
         entry
         for entry in changelog_entries
-        if expected_marketplace_release_version(entry.version) == release_version
-    ]
-    if not matching_entries:
+        if expected_marketplace_release_version(entry.version)
+        == release_version
+    ]:
+        return matching_entries[-1].date.replace("-", "")
+    else:
         return None
-    return matching_entries[-1].date.replace("-", "")
