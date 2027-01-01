@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-import os
 import glob
+import os
 
-def normalize_file(filepath):
+
+def normalize_file(filepath: str) -> bool:
     """Normalize line endings to LF only"""
     try:
         with open(filepath, 'rb') as f:
@@ -15,8 +16,8 @@ def normalize_file(filepath):
         with open(filepath, 'wb') as f:
             f.write(content)
         return True
-    except Exception as e:
-        print(f"Error processing {filepath}: {e}")
+    except OSError as error:
+        print(f"Error processing {filepath}: {error}")
         return False
 
 # Process all test data files

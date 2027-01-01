@@ -123,9 +123,11 @@ jobs:
 
           printf '%s' "$CERTIFICATE_CHAIN" > "$RUNNER_TEMP/certificate-chain.crt"
           printf '%s' "$PRIVATE_KEY" > "$RUNNER_TEMP/private-key.pem"
-          echo "CERTIFICATE_CHAIN_PATH=$RUNNER_TEMP/certificate-chain.crt" >> "$GITHUB_ENV"
-          echo "PRIVATE_KEY_PATH=$RUNNER_TEMP/private-key.pem" >> "$GITHUB_ENV"
-          echo "SIGN_PLUGIN=true" >> "$GITHUB_ENV"
+          {
+            echo "CERTIFICATE_CHAIN_PATH=$RUNNER_TEMP/certificate-chain.crt"
+            echo "PRIVATE_KEY_PATH=$RUNNER_TEMP/private-key.pem"
+            echo "SIGN_PLUGIN=true"
+          } >> "$GITHUB_ENV"
 
       - name: Build, optionally sign, and publish
         shell: bash
