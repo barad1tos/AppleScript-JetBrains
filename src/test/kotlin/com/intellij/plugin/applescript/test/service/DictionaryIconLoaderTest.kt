@@ -1,14 +1,19 @@
 package com.intellij.plugin.applescript.test.service
 
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.plugin.applescript.lang.dictionary.icons.DictionaryIconFileLoader
 import com.intellij.plugin.applescript.lang.dictionary.icons.DictionaryIconLoader
 import com.intellij.plugin.applescript.lang.dictionary.icons.highestResolutionIcon
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -32,6 +37,59 @@ class DictionaryIconLoaderTest {
 
         assertSame(large, listOf(large, small, wide).highestResolutionIcon())
         assertSame(large, listOf(small, large, sameSize).highestResolutionIcon())
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(
+        strings = [
+            "<invalid/>",
+            "<plist><dict><key>CFBundleIconName</key><string> </string></dict></plist>",
+            "<plist><dict><key>CFBundleIconFile</key><string> </string></dict></plist>",
+        ],
+    )
+    fun `loadFromBundle uses the application name when icon metadata is unavailable`(plist: String?) {
+        val applicationBundle = tempDir.resolve("Sample.app")
+        val contents = applicationBundle.resolve("Contents")
+        val resources = Files.createDirectories(contents.resolve("Resources"))
+        plist?.let { contents.resolve("Info.plist").toFile().writeText(it) }
+        resources.resolve("Sample.png").writeSolidIcon(Color.GREEN)
+        resources.resolve("AppIcon.png").writeSolidIcon(Color.RED)
+
+        assertSolidIcon(Color.GREEN, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `loadFromBundle finds a named file without an icon file key`() {
+        val applicationBundle = tempDir.resolve("Sample.app")
+        val contents = applicationBundle.resolve("Contents")
+        val resources = Files.createDirectories(contents.resolve("Resources"))
+        contents
+            .resolve("Info.plist")
+            .toFile()
+            .writeText("<plist><dict><key>CFBundleIconName</key><string>Brand</string></dict></plist>")
+        resources.resolve("Brand.tif").writeSolidIcon(Color.GREEN)
+        resources.resolve("Sample.png").writeSolidIcon(Color.RED)
+
+        assertSolidIcon(Color.GREEN, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `an unrecognized TIFF does not displace a valid alternative`() {
+        val applicationBundle = tempDir.resolve("Sample.app")
+        val resources = Files.createDirectories(applicationBundle.resolve("Contents/Resources"))
+        resources.resolve("Sample.tiff").toFile().writeText("Not an image")
+        resources.resolve("Sample.tif").writeSolidIcon(Color.GREEN)
+
+        assertSolidIcon(Color.GREEN, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `candidate lookup rejects a valid image with an unsupported extension`() {
+        val file = tempDir.resolve("Sample.txt").toFile()
+        file.writeBytes(pngBytes(Color.GREEN, 32))
+
+        assertNull(DictionaryIconFileLoader.loadCandidateIcon(file, "Sample"))
     }
 
     @Test
