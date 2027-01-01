@@ -5,9 +5,9 @@ import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.mac.foundation.Foundation
 import com.intellij.ui.mac.foundation.ID
+import java.awt.image.BufferedImage
 import java.io.File
 import java.io.IOException
-import javax.imageio.ImageIO
 import javax.swing.Icon
 import javax.swing.filechooser.FileSystemView
 
@@ -23,12 +23,18 @@ internal object DictionaryIconLoader {
         applicationName: String,
     ): Icon? {
         val infoPlist = File(applicationBundleFile, INFO_PLIST_PATH)
-        val iconFileName = loadIconFileName(infoPlist, applicationName) ?: applicationName
-        DictionaryIconFileLoader.loadResourceIcon(applicationBundleFile, iconFileName, applicationName)?.let {
-            return it
-        }
-        loadBundleImageResourceIcon(applicationBundleFile, iconFileName, applicationName)?.let {
-            return it
+        val metadata = loadInfoPlist(infoPlist, applicationName)
+        val assetName = metadata?.get("CFBundleIconName")?.toString()?.takeIf { it.isNotBlank() }
+        val fileName =
+            metadata?.get("CFBundleIconFile")?.toString()?.takeIf { it.isNotBlank() } ?: assetName ?: applicationName
+        val fileImage =
+            DictionaryIconFileLoader.loadResourceImage(applicationBundleFile, fileName, applicationName)
+                ?: fileName.takeUnless { it == assetName }?.let {
+                    loadBundleImageResource(applicationBundleFile, it, applicationName)
+                }
+        val assetImage = assetName?.let { loadBundleImageResource(applicationBundleFile, it, applicationName) }
+        listOfNotNull(assetImage, fileImage).highestResolutionIcon()?.let {
+            return DictionaryIconFileLoader.createScaledIcon(it)
         }
 
         val recursiveIconCandidate =
@@ -45,11 +51,11 @@ internal object DictionaryIconLoader {
     }
 }
 
-private fun loadBundleImageResourceIcon(
+private fun loadBundleImageResource(
     applicationBundleFile: File,
     iconFileName: String,
     applicationName: String,
-): Icon? {
+): BufferedImage? {
     if (!SystemInfo.isMac) {
         return null
     }
@@ -75,7 +81,7 @@ private fun loadBundleImageResourceIcon(
             return null
         }
 
-        createIconFromNativeImage(nativeImage)
+        readNativeImage(nativeImage)
     } catch (e: RuntimeException) {
         logNativeIconLoadFailure(applicationName, applicationBundleFile, e)
         null
@@ -105,7 +111,7 @@ private fun loadNativeMacIconFromBundle(
             return null
         }
 
-        createIconFromNativeImage(nativeImage)
+        readNativeImage(nativeImage)?.let(DictionaryIconFileLoader::createScaledIcon)
     } catch (e: RuntimeException) {
         logNativeIconLoadFailure(applicationName, applicationBundleFile, e)
         null
@@ -115,7 +121,7 @@ private fun loadNativeMacIconFromBundle(
     }
 }
 
-private fun createIconFromNativeImage(nativeImage: ID): Icon? {
+private fun readNativeImage(nativeImage: ID): BufferedImage? {
     val imageData = Foundation.invoke(nativeImage, "TIFFRepresentation")
     if (Foundation.isNil(imageData)) {
         return null
@@ -135,8 +141,7 @@ private fun createIconFromNativeImage(nativeImage: ID): Icon? {
             return null
         }
 
-        val image = ImageIO.read(iconFile) ?: return null
-        return DictionaryIconFileLoader.createScaledIcon(image)
+        return readTiffImage(iconFile)
     } finally {
         if (!iconFile.delete()) {
             iconFile.deleteOnExit()
@@ -158,25 +163,22 @@ private fun loadFileSystemIconFromBundle(
         null
     }
 
-private fun loadIconFileName(
+private fun loadInfoPlist(
     infoPlist: File,
     applicationName: String,
-): String? {
+): PListParser.Dict? {
     if (!infoPlist.exists() || infoPlist.isDirectory) {
         return null
     }
-    val dictionary =
-        try {
-            PListParser.load(infoPlist)
-        } catch (e: PListParser.XmlParseException) {
-            logInfoPlistParseFailure(applicationName, e)
-            null
-        } catch (e: IOException) {
-            logInfoPlistParseFailure(applicationName, e)
-            null
-        }
-    return dictionary?.get("CFBundleIconFile")?.toString()
-        ?: dictionary?.get("CFBundleIconName")?.toString()
+    return try {
+        PListParser.load(infoPlist)
+    } catch (e: PListParser.XmlParseException) {
+        logInfoPlistParseFailure(applicationName, e)
+        null
+    } catch (e: IOException) {
+        logInfoPlistParseFailure(applicationName, e)
+        null
+    }
 }
 
 private fun logInfoPlistParseFailure(
