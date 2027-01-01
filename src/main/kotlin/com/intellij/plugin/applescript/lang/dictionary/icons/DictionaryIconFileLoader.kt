@@ -35,29 +35,30 @@ internal val SUPPORTED_ICON_EXTENSIONS = RASTER_ICON_EXTENSIONS + ICON_FILE_EXTE
 private val LOG: Logger = Logger.getInstance("#${DictionaryIconFileLoader::class.java.name}")
 
 internal object DictionaryIconFileLoader {
-    fun loadResourceIcon(
+    fun loadResourceImage(
         applicationBundleFile: File,
         iconFileName: String,
         applicationName: String,
-    ): Icon? =
+    ): BufferedImage? =
         iconFileName
             .iconResourceFileNames()
-            .asSequence()
-            .map { iconResourceFileName ->
-                File(applicationBundleFile, "$ICON_RESOURCES_PATH/$iconResourceFileName")
-            }.firstNotNullOfOrNull { iconFile ->
-                iconFile
-                    .takeIf { it.exists() && !it.isDirectory }
-                    ?.let { loadCandidateIcon(it, applicationName) }
-            }
+            .mapNotNull { resourceName ->
+                val iconFile = File(applicationBundleFile, "$ICON_RESOURCES_PATH/$resourceName")
+                if (iconFile.isFile) loadCandidateImage(iconFile, applicationName) else null
+            }.highestResolutionIcon()
 
     fun loadCandidateIcon(
         iconFile: File,
         applicationName: String,
-    ): Icon? =
+    ): Icon? = loadCandidateImage(iconFile, applicationName)?.let(::createScaledIcon)
+
+    private fun loadCandidateImage(
+        iconFile: File,
+        applicationName: String,
+    ): BufferedImage? =
         when (iconFile.extension.lowercase()) {
-            ICON_FILE_EXTENSION -> loadIcnsIcon(iconFile, applicationName)
-            in RASTER_ICON_EXTENSIONS -> loadRasterIcon(iconFile, applicationName)
+            ICON_FILE_EXTENSION -> loadIcnsImage(iconFile, applicationName)
+            in RASTER_ICON_EXTENSIONS -> loadRasterImage(iconFile, applicationName)
             else -> null
         }
 
@@ -86,15 +87,17 @@ private fun String.hasSupportedIconExtension(): Boolean =
 private fun String.withIconExtension(): String =
     if (endsWith(".$ICON_FILE_EXTENSION")) this else "$this.$ICON_FILE_EXTENSION"
 
-private fun loadIcnsIcon(
+internal fun Iterable<BufferedImage>.highestResolutionIcon(): BufferedImage? =
+    maxByOrNull { minOf(it.width, it.height) }
+
+private fun loadIcnsImage(
     iconFile: File,
     applicationName: String,
-): Icon? =
+): BufferedImage? =
     try {
         IcnsImageParser()
             .getAllBufferedImages(iconFile)
-            ?.lastOrNull()
-            ?.let(DictionaryIconFileLoader::createScaledIcon)
+            ?.highestResolutionIcon()
     } catch (e: ImageReadException) {
         logIconLoadFailure(applicationName, iconFile, e)
         null
@@ -103,15 +106,31 @@ private fun loadIcnsIcon(
         null
     }
 
-private fun loadRasterIcon(
+private fun loadRasterImage(
     iconFile: File,
     applicationName: String,
-): Icon? =
+): BufferedImage? =
     try {
-        ImageIO.read(iconFile)?.let(DictionaryIconFileLoader::createScaledIcon)
+        when (iconFile.extension.lowercase()) {
+            TIFF_ICON_EXTENSION, SHORT_TIFF_ICON_EXTENSION -> readTiffImage(iconFile)
+            else -> ImageIO.read(iconFile)
+        }
     } catch (e: IOException) {
         logIconLoadFailure(applicationName, iconFile, e)
         null
+    }
+
+internal fun readTiffImage(iconFile: File): BufferedImage? =
+    ImageIO.createImageInputStream(iconFile)?.use { input ->
+        val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return@use null
+        try {
+            reader.input = input
+            val frames = 0 until reader.getNumImages(true)
+            val bestFrame = frames.maxByOrNull { minOf(reader.getWidth(it), reader.getHeight(it)) }
+            bestFrame?.let { reader.read(it) }
+        } finally {
+            reader.dispose()
+        }
     }
 
 private fun logIconLoadFailure(

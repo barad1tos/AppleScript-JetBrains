@@ -2,30 +2,37 @@ package com.intellij.plugin.applescript.test.service
 
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.plugin.applescript.lang.dictionary.icons.DictionaryIconLoader
-import com.intellij.ui.mac.foundation.Foundation
-import com.intellij.ui.mac.foundation.ID
-import org.junit.jupiter.api.Assertions.assertFalse
+import com.intellij.plugin.applescript.lang.dictionary.icons.highestResolutionIcon
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeFalse
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.awt.Color
-import java.awt.Image
 import java.awt.image.BufferedImage
-import java.io.File
-import java.io.IOException
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.swing.Icon
-import javax.swing.ImageIcon
-import javax.swing.filechooser.FileSystemView
 
 class DictionaryIconLoaderTest {
     @TempDir
     lateinit var tempDir: Path
+
+    @Test
+    fun `icon selection uses the largest square resolution and preserves source priority on ties`() {
+        val large = BufferedImage(256, 256, BufferedImage.TYPE_INT_ARGB)
+        val small = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
+        val wide = BufferedImage(512, 128, BufferedImage.TYPE_INT_ARGB)
+        val sameSize = BufferedImage(256, 256, BufferedImage.TYPE_INT_ARGB)
+
+        assertSame(large, listOf(large, small, wide).highestResolutionIcon())
+        assertSame(large, listOf(small, large, sameSize).highestResolutionIcon())
+    }
 
     @Test
     fun `loadFromBundle falls back to system icon when icns resource is missing`() {
@@ -46,34 +53,102 @@ class DictionaryIconLoaderTest {
     }
 
     @Test
-    fun `loadFromBundle avoids generic system icon for asset catalog application bundles`() {
+    fun `loadFromBundle prefers a named bundle image to the system icon`() {
         assumeTrue(SystemInfo.isMac)
-        val applicationBundle = File("/Applications/Things3.app")
-        assumeTrue(applicationBundle.isDirectory)
-        assumeFalse(File(applicationBundle, "Contents/Resources/AppIcon.icns").exists())
+        val applicationBundle = createLocalizedIconBundle(Color.RED)
 
-        val loadedIcon = requireNotNull(DictionaryIconLoader.loadFromBundle(applicationBundle, "Things3"))
-        val genericSystemIcon = FileSystemView.getFileSystemView().getSystemIcon(applicationBundle)
-
-        assertFalse(
-            loadedIcon.renderedPixelsEqual(genericSystemIcon),
-            "Asset-catalog-only app bundles must use the native app icon, not FileSystemView's generic .app icon",
-        )
+        assertSolidIcon(Color.RED, applicationBundle.loadSampleIcon())
     }
 
     @Test
-    fun `loadFromBundle prefers bundle AppIcon asset over native workspace icon`() {
+    fun `loadFromBundle prefers the named image to a competing recursive icon`() {
         assumeTrue(SystemInfo.isMac)
-        val applicationBundle = File("/Applications/Things3.app")
-        assumeTrue(applicationBundle.isDirectory)
+        val applicationBundle = createLocalizedIconBundle(Color.GREEN)
+        applicationBundle.resolve("Contents/Resources/Sample.png").writeSolidIcon(Color.BLUE)
 
-        val loadedIcon = requireNotNull(DictionaryIconLoader.loadFromBundle(applicationBundle, "Things3"))
-        val bundleAppIcon = requireNotNull(loadBundleImageResourceIcon(applicationBundle, "AppIcon", loadedIcon))
+        assertSolidIcon(Color.GREEN, applicationBundle.loadSampleIcon())
+    }
 
-        assertTrue(
-            loadedIcon.renderedPixelsEqual(bundleAppIcon),
-            "Asset-catalog app bundles should use the named AppIcon resource before NSWorkspace fallback",
-        )
+    @Test
+    fun `loadFromBundle prefers a higher resolution named image over a smaller icon file`() {
+        assumeTrue(SystemInfo.isMac)
+        val applicationBundle = createLocalizedIconBundle(Color.GREEN, iconFile = "Legacy")
+        applicationBundle.resolve("Contents/Resources/Legacy.png").writeSolidIcon(Color.BLUE, size = 32)
+
+        assertSolidIcon(Color.GREEN, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `loadFromBundle keeps a sharper icon file when the named image is smaller`() {
+        val applicationBundle = createLocalizedIconBundle(Color.GREEN, iconFile = "Legacy")
+        applicationBundle.resolve("Contents/Resources/Legacy.png").writeSolidIcon(Color.BLUE, size = 128)
+
+        assertSolidIcon(Color.BLUE, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `loadFromBundle compares file variants when the icon name has no extension`() {
+        val applicationBundle = createLocalizedIconBundle(Color.GREEN, iconFile = "Legacy")
+        val resources = applicationBundle.resolve("Contents/Resources")
+        resources.resolve("Legacy.png").writeSolidIcon(Color.BLUE, size = 32)
+        resources.resolve("Legacy.tiff").writeSolidIcon(Color.RED, size = 128)
+
+        assertSolidIcon(Color.RED, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `loadFromBundle considers a larger localized file alongside the named image`() {
+        assumeTrue(SystemInfo.isMac)
+        val applicationBundle = createLocalizedIconBundle(Color.GREEN, iconFile = "Legacy")
+        applicationBundle.resolve("Contents/Resources/en.lproj/Legacy.png").writeSolidIcon(Color.BLUE, size = 128)
+
+        assertSolidIcon(Color.BLUE, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `loadFromBundle compares TIFF frames before choosing the source`() {
+        val applicationBundle = createLocalizedIconBundle(Color.GREEN, iconFile = "Legacy")
+        val file = applicationBundle.resolve("Contents/Resources/Legacy.tiff").toFile()
+        val writer = ImageIO.getImageWritersByFormatName("TIFF").next()
+        ImageIO.createImageOutputStream(file).use { output ->
+            try {
+                writer.output = output
+                writer.prepareWriteSequence(null)
+                writer.writeToSequence(IIOImage(solidImage(Color.BLUE, 32), null, null), null)
+                writer.writeToSequence(IIOImage(solidImage(Color.RED, 128), null, null), null)
+                writer.endWriteSequence()
+            } finally {
+                writer.dispose()
+            }
+        }
+
+        assertSolidIcon(Color.RED, applicationBundle.loadSampleIcon())
+    }
+
+    @Test
+    fun `loadFromBundle uses the largest ICNS frame even when a smaller frame comes last`() {
+        val applicationBundle = tempDir.resolve("Sample.app")
+        val resources = Files.createDirectories(applicationBundle.resolve("Contents/Resources"))
+        applicationBundle
+            .resolve("Contents/Info.plist")
+            .toFile()
+            .writeText(
+                """<plist version="1.0"><dict><key>CFBundleIconFile</key><string>AppIcon</string></dict></plist>""",
+            )
+        val frames = listOf("ic13" to pngBytes(Color.RED, 256), "ic11" to pngBytes(Color.BLUE, 32))
+        // Both the container and each frame include a four-byte type and a four-byte length.
+        val headerSize = 8
+        DataOutputStream(Files.newOutputStream(resources.resolve("AppIcon.icns"))).use { output ->
+            output.writeBytes("icns")
+            output.writeInt(headerSize + frames.sumOf { headerSize + it.second.size })
+            for ((type, bytes) in frames) {
+                output.writeBytes(type)
+                output.writeInt(headerSize + bytes.size)
+                output.write(bytes)
+            }
+        }
+
+        assertSolidIcon(Color.RED, applicationBundle.loadSampleIcon())
     }
 
     @Test
@@ -99,21 +174,48 @@ class DictionaryIconLoaderTest {
         val loadedIcon =
             requireNotNull(DictionaryIconLoader.loadFromBundle(applicationBundle.toFile(), "RecursiveIcon"))
 
-        assertIconCenterColor(Color.RED, loadedIcon)
+        assertSolidIcon(Color.RED, loadedIcon)
+    }
+
+    private fun createLocalizedIconBundle(
+        iconColor: Color,
+        iconFile: String = "AppIcon",
+    ): Path {
+        val applicationBundle = tempDir.resolve("Sample.app")
+        val contents = applicationBundle.resolve("Contents")
+        // NSBundle resolves localized images, but the direct and recursive file searches skip them.
+        val localizedResources = Files.createDirectories(contents.resolve("Resources/en.lproj"))
+        localizedResources.resolve("AppIcon.png").writeSolidIcon(iconColor)
+        contents
+            .resolve("Info.plist")
+            .toFile()
+            .writeText(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <plist version="1.0"><dict>
+                    <key>CFBundlePackageType</key><string>APPL</string>
+                    <key>CFBundleDevelopmentRegion</key><string>en</string>
+                    <key>CFBundleIconFile</key><string>$iconFile</string>
+                    <key>CFBundleIconName</key><string>AppIcon</string>
+                </dict></plist>
+                """.trimIndent(),
+            )
+        return applicationBundle
     }
 }
 
-private fun Icon.renderedPixelsEqual(other: Icon): Boolean {
-    val left = renderIcon()
-    val right = other.renderIcon()
-    if (left.width != right.width || left.height != right.height) return false
+private fun Path.loadSampleIcon(): Icon = requireNotNull(DictionaryIconLoader.loadFromBundle(toFile(), "Sample"))
 
-    for (x in 0 until left.width) {
-        for (y in 0 until left.height) {
-            if (left.getRGB(x, y) != right.getRGB(x, y)) return false
+private fun assertSolidIcon(
+    expectedColor: Color,
+    icon: Icon,
+) {
+    val image = icon.renderIcon()
+    for (x in 0 until image.width) {
+        for (y in 0 until image.height) {
+            assertEquals(expectedColor.rgb, image.getRGB(x, y), "Unexpected color at ($x, $y)")
         }
     }
-    return true
 }
 
 private fun Icon.renderIcon(): BufferedImage {
@@ -129,85 +231,30 @@ private fun Icon.renderIcon(): BufferedImage {
     return image
 }
 
-private fun loadBundleImageResourceIcon(
-    applicationBundle: File,
-    resourceName: String,
-    targetIcon: Icon,
-): Icon? {
-    val nativeImage = loadBundleImageResource(applicationBundle, resourceName) ?: return null
-    val iconFile = File.createTempFile("applescript-test-bundle-icon-", ".tiff")
-    return try {
-        val imageData = Foundation.invoke(nativeImage, "TIFFRepresentation")
-        if (Foundation.isNil(imageData)) {
-            return null
-        }
-        val didWrite =
-            Foundation
-                .invoke(
-                    imageData,
-                    "writeToFile:atomically:",
-                    Foundation.nsString(iconFile.path),
-                    true,
-                ).booleanValue()
-        if (!didWrite) {
-            return null
-        }
-        val image = ImageIO.read(iconFile) ?: return null
-        val scaledImage =
-            image.getScaledInstance(
-                targetIcon.iconWidth.coerceAtLeast(1),
-                targetIcon.iconHeight.coerceAtLeast(1),
-                Image.SCALE_SMOOTH,
-            )
-        ImageIcon(scaledImage)
-    } catch (_: IOException) {
-        null
-    } finally {
-        if (!iconFile.delete()) {
-            iconFile.deleteOnExit()
-        }
-    }
+private fun Path.writeSolidIcon(
+    color: Color,
+    size: Int = 64,
+) {
+    check(ImageIO.write(solidImage(color, size), toFile().extension, toFile()))
 }
 
-private fun loadBundleImageResource(
-    applicationBundle: File,
-    resourceName: String,
-): ID? {
-    val bundle =
-        Foundation.invoke(
-            "NSBundle",
-            "bundleWithPath:",
-            Foundation.nsString(applicationBundle.path),
-        )
-    if (Foundation.isNil(bundle)) {
-        return null
-    }
-    val nativeImage =
-        Foundation.invoke(
-            bundle,
-            "imageForResource:",
-            Foundation.nsString(resourceName),
-        )
-    return nativeImage.takeUnless(Foundation::isNil)
+private fun pngBytes(
+    color: Color,
+    size: Int,
+): ByteArray {
+    val output = ByteArrayOutputStream()
+    check(ImageIO.write(solidImage(color, size), "png", output))
+    return output.toByteArray()
 }
 
-private fun Path.writeSolidIcon(color: Color) {
-    val image = BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB)
+private fun solidImage(
+    color: Color,
+    size: Int,
+): BufferedImage {
+    val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
     val graphics = image.createGraphics()
     graphics.color = color
     graphics.fillRect(0, 0, image.width, image.height)
     graphics.dispose()
-    ImageIO.write(image, "png", toFile())
-}
-
-private fun assertIconCenterColor(
-    expectedColor: Color,
-    icon: Icon,
-) {
-    val image = icon.renderIcon()
-    val actualColor = Color(image.getRGB(image.width / 2, image.height / 2), true)
-    assertFalse(
-        actualColor.rgb != expectedColor.rgb,
-        "Expected icon center color ${expectedColor.rgb}, got ${actualColor.rgb}",
-    )
+    return image
 }
