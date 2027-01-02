@@ -1,0 +1,13 @@
+<dictionary title="Mail">
+    <suite name="Mail" code="mail">
+        <class name="message" code="mssg">
+            <property name="message id" code="meid" type="text"/>
+            <property name="mailbox" code="mbxp" type="mailbox"/>
+        </class>
+        <class name="rule" code="rule">
+            <property name="should copy message" code="rscm" type="boolean"/>
+        </class>
+        <class name="mailbox" code="mbxp" plural="mailboxes"/>
+        <class name="outgoing message" code="bcke"/>
+    </suite>
+</dictionary>
