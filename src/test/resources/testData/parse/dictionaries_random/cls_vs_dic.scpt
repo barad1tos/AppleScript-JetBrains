@@ -62,4 +62,3 @@ try
   do shell script "kill " & pid
 on error
 end try
-
